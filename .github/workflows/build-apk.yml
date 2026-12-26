@@ -1,5 +1,5 @@
 
-name: Build CapCraft APK
+name: Build CapCraft Android APK
 
 on:
   workflow_dispatch:
@@ -9,72 +9,129 @@ permissions:
 
 jobs:
   build:
+    name: Build ARM64 Release APK
     runs-on: ubuntu-24.04
+    timeout-minutes: 120
 
     steps:
-      - name: Checkout source
+      # 1. Download source code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
+      # 2. Install Java 17
       - name: Install Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Android SDK
+      # 3. Configure Android SDK without automatic
+      #    licence acceptance
+      - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: false
 
-      - name: Install Android packages
+      # 4. Accept all Android SDK licences
+      - name: Accept Android SDK licenses
         run: |
-          sdkmanager "platform-tools" \
+          yes | sdkmanager --licenses
+
+      # 5. Install required Android SDK and NDK
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager --install \
+            "platform-tools" \
             "platforms;android-37" \
             "ndk;29.0.14206865"
 
-      - name: Install Linux dependencies
+      # 6. Install Linux dependencies
+      - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            cmake make clang libclang-dev curl \
-            pkg-config
 
+          sudo apt-get install -y \
+            build-essential \
+            cmake \
+            make \
+            clang \
+            libclang-dev \
+            curl \
+            pkg-config \
+            unzip \
+            git
+
+      # 7. Install Rust
       - name: Install Rust
         run: |
-          curl https://sh.rustup.rs -sSf | \
+          curl --proto '=https' \
+            --tlsv1.2 -sSf \
+            https://sh.rustup.rs | \
             sh -s -- -y
-          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
 
-      - name: Build CapCraft
-        working-directory: src
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      # 8. Build CapCraft
+      - name: Build CapCraft Release APK
+        shell: bash
         run: |
-          rustup show
+          set -e
+
+          cd src
+
+          # Install Rust Android target
           rustup target add aarch64-linux-android
+
+          # Install cargo-ndk
           cargo install cargo-ndk \
             --version 4.1.2 --locked
 
+          # Build FFmpeg
           scripts/ffmpeg-mobile.sh \
             aarch64-linux-android
 
+          # Build sherpa-onnx
           scripts/sherpa-mobile.sh \
             aarch64-linux-android
 
+          # Configure Android mobile environment
           eval "$(scripts/mobile-env.sh \
             aarch64-linux-android)"
 
+          # Build Android release APK
           cd crates/capcraft-android/android
+
           chmod +x gradlew
-          ./gradlew assembleRelease
 
+          ./gradlew assembleRelease \
+            --no-daemon \
+            --stacktrace
+
+      # 9. Collect generated APK
       - name: Collect APK
+        shell: bash
         run: |
-          mkdir -p dist
-          find src -type f -name "*.apk" \
-            -path "*/build/outputs/apk/*" \
-            -exec cp {} dist/ \;
-          test -n "$(find dist -name '*.apk')"
+          set -e
 
-      - name: Upload APK
+          mkdir -p dist
+
+          find src -type f \
+            -path "*/build/outputs/apk/release/*.apk" \
+            -exec cp {} dist/ \;
+
+          if ! find dist -name "*.apk" | grep -q .; then
+            echo "ERROR: No release APK found."
+            exit 1
+          fi
+
+          echo "Generated APK files:"
+          ls -lh dist/
+
+      # 10. Upload APK
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CapCraft-Android-APK
+          name: CapCraft-Android-Release-APK
           path: dist/*.apk
+          if-no-files-found: error
           retention-days: 7
