@@ -1,0 +1,80 @@
+
+name: Build CapCraft APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android packages
+        run: |
+          sdkmanager "platform-tools" \
+            "platforms;android-37" \
+            "ndk;29.0.14206865"
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake make clang libclang-dev curl \
+            pkg-config
+
+      - name: Install Rust
+        run: |
+          curl https://sh.rustup.rs -sSf | \
+            sh -s -- -y
+          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+
+      - name: Build CapCraft
+        working-directory: src
+        run: |
+          rustup show
+          rustup target add aarch64-linux-android
+          cargo install cargo-ndk \
+            --version 4.1.2 --locked
+
+          scripts/ffmpeg-mobile.sh \
+            aarch64-linux-android
+
+          scripts/sherpa-mobile.sh \
+            aarch64-linux-android
+
+          eval "$(scripts/mobile-env.sh \
+            aarch64-linux-android)"
+
+          cd crates/capcraft-android/android
+          chmod +x gradlew
+          ./gradlew assembleRelease
+
+      - name: Collect APK
+        run: |
+          mkdir -p dist
+          find src -type f -name "*.apk" \
+            -path "*/build/outputs/apk/*" \
+            -exec cp {} dist/ \;
+          test -n "$(find dist -name '*.apk')"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: CapCraft-Android-APK
+          path: dist/*.apk
+          retention-days: 7
